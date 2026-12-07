@@ -13,6 +13,7 @@ from sqlalchemy import delete, func, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from pydantic import BaseModel, Field
 
 from .database import get_db
 from .models import AuthSession, AuthThrottle, User
@@ -24,6 +25,11 @@ password_hash = PasswordHash.recommended()
 # Constant dummy hash prevents the missing-user path from skipping Argon2 work.
 DUMMY_HASH = password_hash.hash(secrets.token_urlsafe(32))
 COOKIE = "gov_refresh"
+GOOGLE_NONCE_COOKIE = "gov_google_nonce"
+
+
+class GoogleCredential(BaseModel):
+    credential: str = Field(min_length=20, max_length=8192)
 
 
 def now():
@@ -54,6 +60,16 @@ def set_cookie(response: Response, token: str, session: AuthSession, settings):
     response.set_cookie(COOKIE, token, httponly=True, secure=settings.cookie_secure,
                         samesite="strict", path="/auth",
                         max_age=max(0, int((session.expires_at - now()).total_seconds())))
+
+
+def start_session(user: User, response: Response, db: Session, settings):
+    session = AuthSession(id=uuid4(), user_id=user.id, expires_at=now() + timedelta(days=settings.refresh_days))
+    token = new_refresh(session.id)
+    session.refresh_hash, session.used_hashes = digest(token), []
+    db.add(session)
+    db.commit()
+    set_cookie(response, token, session, settings)
+    return token_response(user, session, settings)
 
 
 def clear_cookie(response: Response, settings):
@@ -156,13 +172,52 @@ def login(body: Login, request: Request, response: Response, db: Session = Depen
     valid = password_hash.verify(body.password.get_secret_value(), user.password_hash if user else DUMMY_HASH)
     if not valid or user is None or not user.active:
         raise HTTPException(401, "Invalid email or password")
-    session = AuthSession(id=uuid4(), user_id=user.id, expires_at=now() + timedelta(days=settings.refresh_days))
-    token = new_refresh(session.id)
-    session.refresh_hash, session.used_hashes = digest(token), []
-    db.add(session)
-    db.commit()
-    set_cookie(response, token, session, settings)
-    return token_response(user, session, settings)
+    return start_session(user, response, db, settings)
+
+
+@router.get("/providers")
+def providers(request: Request, response: Response):
+    """Expose optional public OAuth configuration and bind a nonce to this browser."""
+    client_id = request.app.state.settings.google_client_id
+    nonce = secrets.token_urlsafe(32) if client_id else None
+    if nonce:
+        response.set_cookie(GOOGLE_NONCE_COOKIE, nonce, httponly=True,
+                            secure=request.app.state.settings.cookie_secure,
+                            samesite="strict", path="/auth/google", max_age=300)
+    return {"google_client_id": client_id, "nonce": nonce}
+
+
+@router.post("/google", response_model=TokenResponse, dependencies=[Depends(csrf)])
+def google_login(body: GoogleCredential, request: Request, response: Response, db: Session = Depends(get_db)):
+    settings = request.app.state.settings
+    nonce = request.cookies.get(GOOGLE_NONCE_COOKIE, "")
+    response.delete_cookie(GOOGLE_NONCE_COOKIE, path="/auth/google", secure=settings.cookie_secure,
+                           httponly=True, samesite="strict")
+    if not settings.google_client_id or not nonce:
+        raise HTTPException(503, "Google sign-in is not configured; use the local account recovery steps")
+    try:
+        from google.auth.transport.requests import Request as GoogleRequest
+        from google.oauth2 import id_token
+
+        class BoundedGoogleRequest(GoogleRequest):
+            def __call__(self, url, method="GET", body=None, headers=None, timeout=120, **kwargs):
+                return super().__call__(url, method, body, headers, timeout=5, **kwargs)
+
+        claims = id_token.verify_oauth2_token(body.credential, BoundedGoogleRequest(), settings.google_client_id)
+    except Exception:
+        raise HTTPException(401, "Google sign-in could not be verified") from None
+    if (claims.get("iss") not in {"accounts.google.com", "https://accounts.google.com"}
+            or claims.get("email_verified") is not True
+            or not isinstance(claims.get("email"), str)
+            or not isinstance(claims.get("nonce"), str)
+            or not hmac.compare_digest(claims["nonce"], nonce)):
+        raise HTTPException(401, "Google sign-in could not be verified")
+    email = claims["email"].strip().lower()
+    throttle(db, request, email, "login")
+    user = db.scalar(select(User).where(User.email == email).with_for_update())
+    if user is None or not user.active:
+        raise HTTPException(401, "No active account is linked to this verified Google email")
+    return start_session(user, response, db, settings)
 
 
 def cookie_session(request, db):
