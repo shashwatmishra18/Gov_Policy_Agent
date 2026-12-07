@@ -3,6 +3,7 @@ export type User = {
   preferred_language: string; active: boolean; created_at: string; updated_at: string
 }
 type Tokens = { access_token: string; user: User }
+export type SignInProviders = { google_client_id: string | null; nonce: string | null }
 export class ApiError extends Error {
   constructor(public status: number, message: string) { super(message) }
 }
@@ -67,6 +68,20 @@ export async function login(email: string, password: string): Promise<User> {
   return locked(async () => {
     const tokens = await checked<Tokens>(await request('/auth/login', {
       method: 'POST', body: JSON.stringify({ email, password }),
+    }))
+    update(tokens)
+    return tokens.user
+  })
+}
+
+export async function signInProviders(): Promise<SignInProviders> {
+  return checked<SignInProviders>(await request('/auth/providers'))
+}
+
+export async function loginWithGoogle(credential: string): Promise<User> {
+  return locked(async () => {
+    const tokens = await checked<Tokens>(await request('/auth/google', {
+      method: 'POST', body: JSON.stringify({ credential }),
     }))
     update(tokens)
     return tokens.user

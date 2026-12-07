@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
 import Foundation from './App'
 import DocumentAdmin from './DocumentAdmin'
 import Search from './Search'
@@ -8,13 +8,15 @@ import AnswerLibrary from './AnswerLibrary'
 import RecordPage from './RecordPage'
 import PolicyQuote from './PolicyQuote'
 import { translate } from './ui'
-import { authorized, login, logout, register, restoreSession, subscribe, type User } from './auth'
+import { authorized, login, loginWithGoogle, signInProviders, logout, register, restoreSession, subscribe, type User } from './auth'
 
 const publicDemo = import.meta.env.VITE_PUBLIC_DEMO === 'true'
 
 const inputClass = 'mt-2 w-full field-control'
 const buttonClass = 'button-primary'
 const messageOf = (error: unknown) => error instanceof Error ? error.message : 'Request failed. Try again.'
+
+type GoogleIdentity = { accounts: { id: { initialize: (options: { client_id: string; nonce: string; callback: (response: { credential: string }) => void }) => void; renderButton: (element: HTMLElement, options: { theme: string; size: string; text: string; width: number }) => void } } }
 
 export default function AuthApp() {
   const [user, setUser] = useState<User | null>(null)
@@ -116,7 +118,37 @@ function AuthForm({ kind, onLogin, t }: { kind: 'login' | 'register'; onLogin: (
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notice, setNotice] = useState('')
+  const googleButton = useRef<HTMLDivElement>(null)
+  const [googleState,setGoogleState]=useState<'loading'|'disabled'|'ready'|'unavailable'>('loading')
+  const [googleError,setGoogleError]=useState('')
   useEffect(() => { setPassword(''); setError(''); setNotice('') }, [kind])
+  useEffect(() => {
+    let disposed=false
+    if(kind!=='login')return()=>{disposed=true}
+    void signInProviders().then(({google_client_id,nonce})=>{
+      if(disposed)return
+      if(!google_client_id||!nonce){setGoogleState('disabled');return}
+      const render=()=>{
+        const google=(window as Window & {google?:GoogleIdentity}).google
+        if(disposed||!googleButton.current||!google)return
+        google.accounts.id.initialize({client_id:google_client_id,nonce,callback:response=>{
+          if(disposed)return
+          setBusy(true);setGoogleError('')
+          void loginWithGoogle(response.credential).then(()=>onLogin()).catch(failure=>setGoogleError(messageOf(failure))).finally(()=>setBusy(false))
+        }})
+        google.accounts.id.renderButton(googleButton.current,{theme:'outline',size:'large',text:'continue_with',width:360})
+        setGoogleState('ready')
+      }
+      const current=document.querySelector<HTMLScriptElement>('script[data-google-identity="true"]')
+      const google=(window as Window & {google?:GoogleIdentity}).google
+      if(google){render();return}
+      const script=current||document.createElement('script')
+      script.src='https://accounts.google.com/gsi/client';script.async=true;script.defer=true
+      script.dataset.googleIdentity='true';script.onload=render;script.onerror=()=>{if(!disposed)setGoogleState('unavailable')}
+      if(!current)document.head.appendChild(script)
+    }).catch(()=>{if(!disposed)setGoogleState('unavailable')})
+    return()=>{disposed=true}
+  },[kind])
   async function submit(event: FormEvent) {
     event.preventDefault(); setBusy(true); setError(''); setNotice('')
     try {
@@ -139,6 +171,20 @@ function AuthForm({ kind, onLogin, t }: { kind: 'login' | 'register'; onLogin: (
       {notice && <p role="status" className="text-sm text-teal-800">{notice} <a href="#login" className="underline">{t('Login','लॉग इन')}</a></p>}
       <button className={buttonClass} disabled={busy}>{busy ? t('Please wait…','कृपया प्रतीक्षा करें…') : kind === 'register' ? t('Create account','खाता बनाएँ') : t('Sign in','लॉग इन')} <span aria-hidden="true">→</span></button>
     </form>
+    {kind==='login'&&<>
+      <details className="mt-4 text-sm"><summary className="cursor-pointer font-semibold text-teal-800">{t('Forgot your email or password?','ईमेल या पासवर्ड भूल गए?')}</summary>
+        <p className="mt-2 text-slate-600">{t('This local project does not send recovery emails. On this computer, open PowerShell in the project folder and run this private recovery command. It lists account emails locally and lets you reset only the account you select.','यह local project recovery email नहीं भेजता। इसी computer पर project folder में PowerShell खोलकर यह private recovery command चलाएँ। इससे account email local terminal में दिखेगा और चुने हुए account का password reset होगा।')}</p>
+        <code className="mt-2 block overflow-x-auto rounded-lg bg-slate-100 p-3">.\.venv\Scripts\python.exe backend\manage.py recover-account</code>
+      </details>
+      <div className="mt-5 border-t border-slate-200 pt-5">
+        {googleState==='ready'&&<p className="mb-3 text-center text-sm text-slate-500">{t('Or continue with','या जारी रखें')}</p>}
+        <div ref={googleButton} className={googleState==='ready'?'flex justify-center':'hidden'}/>
+        {googleState==='disabled'&&<p className="text-center text-xs text-slate-500">{t('Google sign-in is not configured for this installation yet.','इस installation में Google sign-in अभी configure नहीं है।')}</p>}
+        {googleState==='unavailable'&&<p className="text-center text-xs text-slate-500">{t('Google sign-in is temporarily unavailable. Use your email and password.','Google sign-in अभी उपलब्ध नहीं है। Email और password इस्तेमाल करें।')}</p>}
+        {googleState==='loading'&&<p role="status" className="text-center text-xs text-slate-500">{t('Checking sign-in options…','लॉग इन विकल्प जाँचे जा रहे हैं…')}</p>}
+        {googleError&&<p role="alert" className="mt-3 text-sm text-red-800">{googleError}</p>}
+      </div>
+    </>}
   </section>
 }
 

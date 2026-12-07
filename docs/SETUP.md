@@ -380,6 +380,14 @@ This trusted laptop-owner command displays account identities **only locally**. 
 
 If no listed account is yours, select `N` to privately provision a new **ordinary** account with your own email, username and hidden password. Duplicate identities fail without replacing an account. Enter cancels. No recovery password is accepted through arguments, stored in a script or supplied by default. Public registration and password recovery remain unavailable. Sign in at the current printed HTTPS URL using the selected registered email and new password; old tabs may use an obsolete tunnel hostname. Authentication throttling remains enabled.
 
+The sign-in page also exposes these local recovery steps under “Forgot your email or password?”. There is no email reset link because this installation has no mail delivery service. Passwords remain Argon2id hashes and cannot be recovered from the database.
+
+### Optional Google sign-in
+
+Google sign-in is an optional identity provider. It is separate from the local AI/search pipeline and needs no AI API key. The frontend uses Google Identity Services and the backend verifies the returned ID token with the pinned `google-auth` library. Only an existing active account with the same verified Google email can sign in; it does not create accounts or grant administrator access.
+
+To enable it for native development, create a **Web application OAuth client ID** in Google Cloud Console, configure the OAuth consent screen/test users, and add `http://127.0.0.1:5173` as an Authorized JavaScript origin. Add the public client ID (ending in `apps.googleusercontent.com`) to the ignored root `.env` as `GOV_GOOGLE_CLIENT_ID="..."`, then restart the API and frontend. Do not add a client secret or API key. Leave it unset to keep Google sign-in disabled. Other hostnames/ports need their own authorized origin; HTTPS deployments need their HTTPS origin configured too.
+
 Prepared on 2026-10-11 with the tunnel stopped. Subsequent explicitly authorized public HTTPS/auth/Ask checks passed; see the [activation record](VERIFICATION.md#explicit-public-https-activation-2026-10-11). This uses the existing native database/models/source restrictions. It is a small invited demonstration, not a production hosting release. No paid plan, card trial, purchased domain or Cloudflare account is required for [Quick Tunnel](https://developers.cloudflare.com/tunnel/get-started/quick-tunnels/).
 
 Use project-root PowerShell. Existing owners/configuration/data are preserved:

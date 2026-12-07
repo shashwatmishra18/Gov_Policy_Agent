@@ -31,6 +31,7 @@ class Settings(BaseSettings):
     test_db_user: str = "gov_test"
     test_db_password: SecretStr | None = None
     jwt_secret: SecretStr | None = None
+    google_client_id: str | None = Field(default=None, min_length=1, max_length=512)
     jwt_issuer: str = "gov-cs-028"
     jwt_audience: str = "gov-policy-web"
     access_minutes: int = Field(default=10, ge=1, le=30)
